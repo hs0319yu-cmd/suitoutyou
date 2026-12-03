@@ -587,7 +587,7 @@ function orderDateInputValue(value){
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 const GAS_API_URL='https://script.google.com/macros/s/AKfycbxIBqXqVy03xdhrS-BM0Nzo8AZ3fqbDQ0MqYy1wGeyGgi6Qi8sLwYuENu0j926_WtRmCg/exec';
 // Google Cloud Consoleで作成した「ウェブアプリ」OAuthクライアントIDに置き換えてください。
-let appSessionToken=sessionStorage.getItem('inventoryAppSessionToken')||'';
+let appSessionToken=localStorage.getItem('inventoryAppSessionToken')||sessionStorage.getItem('inventoryAppSessionToken')||'';
 const apiPending=new Map();
 let apiMessageListenerInstalled=false;
 function installApiMessageListener(){
@@ -684,6 +684,14 @@ function openInventoryCacheDb(){
   req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error||new Error('キャッシュを開けません'));
  });
 }
+async function requestPersistentInventoryStorage(){
+ try{
+  if(navigator.storage&&navigator.storage.persist){
+   const granted=await navigator.storage.persist();
+   console.info('端末保存領域の永続化:',granted?'許可':'ブラウザ判断');
+  }
+ }catch(e){console.warn('永続保存領域を要求できません',e)}
+}
 async function readInventoryCache(){
  const db=await openInventoryCacheDb();
  try{return await new Promise((resolve,reject)=>{const tx=db.transaction(INVENTORY_CACHE_STORE,'readonly');const req=tx.objectStore(INVENTORY_CACHE_STORE).get('latest');req.onsuccess=()=>resolve(req.result||null);req.onerror=()=>reject(req.error);});}
@@ -743,7 +751,7 @@ async function refreshProductMasterNow(){
   if(!d||d.ok!==true||!Array.isArray(d.products))throw new Error('最新の商品データを取得できませんでした');
   applyBootstrapData(d,true);
   const revisionResult=await call('getSyncRevision');
-  await writeInventoryCache({revision:String(revisionResult&&revisionResult.revision||''),from,to,data:d,savedAt:Date.now()});
+  await writeInventoryCache({revision:String(revisionResult&&revisionResult.revision||''),sectionRevisions:revisionResult&&revisionResult.sections||{},from,to,data:d,savedAt:Date.now()});
   status.textContent=`更新完了：商品 ${d.products.length.toLocaleString('ja-JP')} 件を取得し、この端末に保存しました。`;
   toast('商品マスタを最新データに更新しました');
  }catch(e){
@@ -754,84 +762,97 @@ async function refreshProductMasterNow(){
   btn.disabled=false;btn.textContent='商品マスタ最新データを取得';
  }
 }
+function mergeBootstrapDelta(base,delta){
+ const merged=Object.assign({},base||{});
+ ['products','orders','backlogs','settings','inboundHistory','backlogTotalsByProductId'].forEach(k=>{
+  if(Object.prototype.hasOwnProperty.call(delta||{},k))merged[k]=delta[k];
+ });
+ merged.ok=true;
+ return merged;
+}
 async function loadAll(){
  const from=window.reportDefaultFrom||'',to=window.reportDefaultTo||today();
  let cached=null;
- let revision='';
-
- // まず端末内の保存データを確認する。
+ await requestPersistentInventoryStorage();
+ // まず保存データを日付に関係なく表示。日付が変わったことだけで破棄しない。
  try{
   cached=await readInventoryCache();
-  if(!(cached&&cached.data&&Array.isArray(cached.data.products)&&cached.from===from&&cached.to===to)){
-   cached=null;
-  }
+  if(!(cached&&cached.data&&Array.isArray(cached.data.products)))cached=null;
   if(cached){
    applyBootstrapData(cached.data,false);
    busy(false);
-   $('loadState').textContent='保存データ表示中';
+   $('loadState').textContent='端末保存データ表示中・更新確認中';
   }
  }catch(cacheError){
   console.warn('ローカル保存データを読み込めません',cacheError);
   cached=null;
  }
 
- // 保存済みデータがある場合だけ同期番号を確認する。
- // 初回は同期番号の取得に依存せず、先に商品データを取得する。
+ // 保存済みデータがある場合は同期番号を確認し、変更されたデータ区分だけ取得する。
  if(cached){
   try{
-   const revisionResult=await call('getSyncRevision');
-   revision=String(revisionResult&&revisionResult.revision||'');
-   if(revision&&String(cached.revision||'')===revision){
+   const rev=await call('getSyncRevision');
+   const revision=String(rev&&rev.revision||'');
+   const serverSections=rev&&rev.sections&&typeof rev.sections==='object'?rev.sections:null;
+   const cachedSections=cached.sectionRevisions&&typeof cached.sectionRevisions==='object'?cached.sectionRevisions:null;
+   let changed=[];
+   if(!serverSections||!cachedSections){
+    // 旧形式の保存データからの移行時だけ、一度フル同期して新しい版管理を保存。
+    changed=['__FULL__'];
+   }else{
+    Object.keys(serverSections).forEach(k=>{
+     if(Number(serverSections[k]||0)>Number(cachedSections[k]||0))changed.push(k);
+    });
+    // 商品の出庫分析期間は日付が進むと変わるため、商品データだけ再計算する。
+    if(cached.from!==from||cached.to!==to){if(!changed.includes('products'))changed.push('products');}
+   }
+   if(!changed.length){
+    cached.revision=revision;
+    cached.sectionRevisions=serverSections||cachedSections||{};
+    cached.from=from;cached.to=to;
+    await writeInventoryCache(cached);
     toast('最新データ（端末保存）');
     return;
    }
-  }catch(revisionError){
-   console.warn('同期番号を確認できません。最新データを取得します',revisionError);
+   busy(true,'変更されたデータだけ同期中…');
+   let delta;
+   if(changed.includes('__FULL__')){
+    delta=await call('getBootstrapForApp20261119',from,to);
+   }else{
+    delta=await call('getBootstrapDelta20261203',changed,from,to);
+   }
+   if(!delta||delta.ok!==true)throw new Error('更新データを取得できませんでした');
+   const merged=changed.includes('__FULL__')?delta:mergeBootstrapDelta(cached.data,delta);
+   if(!Array.isArray(merged.products))throw new Error('商品データが不足しています');
+   applyBootstrapData(merged,true);
+   const latest=await call('getSyncRevision');
+   await writeInventoryCache({revision:String(latest&&latest.revision||revision),sectionRevisions:latest&&latest.sections||serverSections||{},from,to,data:merged,savedAt:Date.now()});
+   toast(changed.includes('__FULL__')?'保存データ形式を更新しました':'変更データだけ更新しました');
+   return;
+  }catch(syncError){
+   console.warn('差分同期できません。端末保存データを維持します',syncError);
+   busy(false);
+   $('loadState').textContent='保存データで表示中（同期未確認）';
+   return;
   }
  }
 
- busy(true,cached?'変更データを確認中…':'初回データ読込中…');
+ // 初回だけ全データを取得して保存。
+ busy(true,'初回データ読込中…');
  try{
   const d=await call('getBootstrapForApp20261119',from,to);
-  if(!d||d.ok!==true||!Array.isArray(d.products)){
-   throw new Error('商品データを取得できません');
-  }
-
-  // 取得できたデータは、端末保存の成否にかかわらず先に画面へ反映する。
+  if(!d||d.ok!==true||!Array.isArray(d.products))throw new Error('商品データを取得できません');
   applyBootstrapData(d,true);
-
-  // 同期番号は保存用の付加情報。取得に失敗してもデータ保存を続行する。
+  let revision='',sectionRevisions={};
+  try{const latest=await call('getSyncRevision');revision=String(latest&&latest.revision||'');sectionRevisions=latest&&latest.sections||{};}catch(e){console.warn('同期番号を取得できません',e)}
   try{
-   const latestRevision=await call('getSyncRevision');
-   revision=String(latestRevision&&latestRevision.revision||revision||'');
-  }catch(revisionError){
-   console.warn('保存用の同期番号を取得できません。データ本体を保存します',revisionError);
-  }
-
-  try{
-   await writeInventoryCache({
-    revision:revision,
-    from:from,
-    to:to,
-    data:d,
-    savedAt:Date.now()
-   });
-   toast(cached?'データを更新しました':'初回データを保存しました');
+   await writeInventoryCache({revision,sectionRevisions,from,to,data:d,savedAt:Date.now()});
+   toast('初回データを端末に保存しました');
   }catch(saveError){
    console.error('初回データの端末保存に失敗しました',saveError);
    $('loadState').textContent='データ取得完了（端末保存失敗）';
-   console.warn('IndexedDBの保存状態を確認してください',saveError);
   }
- }catch(e){
-  if(cached){
-   busy(false);
-   $('loadState').textContent='保存データで表示中（通信未確認）';
-   console.warn('同期できないため端末保存データを使用',e);
-  }else{
-   alert(e.message||'商品データを取得できませんでした');
-   busy(false);
-  }
- }
+ }catch(e){alert(e.message||'商品データを取得できませんでした');busy(false)}
 }
 
 const COMPANY_SETTING_KEYS = {
@@ -1596,12 +1617,12 @@ async function loginWithAppPassword(){
   const result=await call('loginWithPassword',password);
   appSessionToken=String(result.sessionToken||'');
   if(!appSessionToken)throw new Error('ログイン情報を取得できませんでした。');
-  sessionStorage.setItem('inventoryAppSessionToken',appSessionToken);
+  localStorage.setItem('inventoryAppSessionToken',appSessionToken);sessionStorage.removeItem('inventoryAppSessionToken');
   $('appPasswordInput').value='';
   $('authGate').style.display='none';
   $('userEmail').textContent='共通パスワードでログイン中';
   init();
- }catch(e){appSessionToken='';sessionStorage.removeItem('inventoryAppSessionToken');showAuthError(e.message||'ログインできませんでした');}
+ }catch(e){appSessionToken='';localStorage.removeItem('inventoryAppSessionToken');sessionStorage.removeItem('inventoryAppSessionToken');showAuthError(e.message||'ログインできませんでした');}
  finally{if(loginButton){loginButton.disabled=false;loginButton.textContent=loginButton.dataset.originalText||'ログイン';}}
 }
 async function enterApp(){
@@ -1611,13 +1632,13 @@ async function enterApp(){
   $('userEmail').textContent='共通パスワードでログイン中';
   init();
  }catch(e){
-  appSessionToken='';sessionStorage.removeItem('inventoryAppSessionToken');
+  appSessionToken='';localStorage.removeItem('inventoryAppSessionToken');sessionStorage.removeItem('inventoryAppSessionToken');
   $('authGate').style.display='flex';
   showAuthError(e.message||'ログインの有効期限が切れました。');
  }
 }
 function logoutApp(){
- appSessionToken='';sessionStorage.removeItem('inventoryAppSessionToken');
+ appSessionToken='';localStorage.removeItem('inventoryAppSessionToken');sessionStorage.removeItem('inventoryAppSessionToken');
  location.reload();
 }
 $('appPasswordInput').addEventListener('keydown',e=>{if(e.key==='Enter')loginWithAppPassword();});
