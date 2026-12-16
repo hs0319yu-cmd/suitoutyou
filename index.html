@@ -392,10 +392,10 @@ footer{text-align:center;color:#8090a4;font-size:11px;padding:20px}
 <section id="products" class="page">
  <h1>商品・在庫一覧</h1>
  <div class="toolbar">
-  <div class="field"><label>商品名・サイズ検索</label><input id="productSearch" placeholder="商品名・サイズ・仕入先"></div>
+  <div class="field"><label>商品名・サイズ検索</label><input id="productSearch" placeholder="商品名・サイズ・仕入先" oninput="resetMobileList('products');renderProducts()"></div>
   <div class="field"><label>メーカー</label><select id="productMakerFilter" onchange="resetMobileList('products');renderProducts()"><option value="">全メーカー</option></select></div>
   <div class="field"><label>商品</label><select id="productNameFilter" onchange="resetMobileList('products');renderProducts()"><option value="">すべての商品</option></select></div>
-  <div class="field"><label>状態</label><select id="productFilter"><option value="">すべて</option><option>要補充</option><option>在庫あり</option><option>未棚卸</option></select></div>
+  <div class="field"><label>状態</label><select id="productFilter" onchange="resetMobileList('products');renderProducts()"><option value="">すべて</option><option>要補充</option><option>在庫あり</option><option>未棚卸</option></select></div>
   <button class="btn secondary" onclick="loadAll()">更新</button>
  </div>
  <div class="tablewrap"><table><thead><tr><th>商品</th><th>サイズ</th><th>仕入先</th><th>現在庫</th><th>補充ライン</th><th>最新棚卸日</th><th>補充目安</th><th>欠品予測</th><th>欠品予測の採用棚卸期間</th><th>状態</th></tr></thead><tbody id="productRows"></tbody></table></div>
@@ -919,15 +919,19 @@ function mobileMoreButton(key,total){
 function showMoreMobile(key){mobileListOffsets[key]=(mobileListOffsets[key]||currentListPageSize())+currentListPageSize();if(key==='products')renderProducts();else if(key==='moves')renderMoveCards();else if(key==='stock')renderStockRows();}
 function resetMobileList(key){mobileListOffsets[key]=currentListPageSize();}
 function renderProducts(){
- const q=$('productSearch').value.toLowerCase(),f=$('productFilter').value,maker=$('productMakerFilter')?.value||'',selectedName=$('productNameFilter')?.value||'';
- if($('productMakerFilter')){const makers=[...new Set(products.map(p=>p.supplier).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));$('productMakerFilter').innerHTML='<option value="">全メーカー</option>'+makers.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');$('productMakerFilter').value=maker}
- if($('productNameFilter')){
-  const names=[...new Set(products.filter(p=>!maker||p.supplier===maker).map(p=>p.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));
-  $('productNameFilter').innerHTML='<option value="">すべての商品</option>'+names.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
-  $('productNameFilter').value=names.includes(selectedName)?selectedName:'';
+ const q=($('productSearch').value||'').toLowerCase(),f=$('productFilter').value,maker=$('productMakerFilter')?.value||'',selectedName=$('productNameFilter')?.value||'';
+ if($('productMakerFilter')){
+  const makers=[...new Set(products.map(p=>p.supplier).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));
+  $('productMakerFilter').innerHTML='<option value="">全メーカー</option>'+makers.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+  $('productMakerFilter').value=makers.includes(maker)?maker:'';
  }
- const nameFilter=$('productNameFilter')?.value||'';
- const list=products.filter(p=>(!maker||p.supplier===maker)&&(!nameFilter||p.name===nameFilter)&&(!q||`${p.name} ${p.size} ${p.supplier}`.toLowerCase().includes(q))&&(!f||p.status===f));
+ if($('productNameFilter')){
+  const names=[...new Map(products.filter(p=>!maker||p.supplier===maker).filter(p=>p.name).map(p=>[normProductName(p.name),p.name])).entries()].sort((a,b)=>a[0].localeCompare(b[0],'ja'));
+  $('productNameFilter').innerHTML='<option value="">すべての商品</option>'+names.map(([key,label])=>`<option value="${esc(key)}">${esc(label)}</option>`).join('');
+  $('productNameFilter').value=names.some(([key])=>key===normProductName(selectedName))?normProductName(selectedName):'';
+ }
+ const nameFilter=normProductName($('productNameFilter')?.value||'');
+ const list=products.filter(p=>(!maker||p.supplier===maker)&&(!nameFilter||normProductName(p.name)===nameFilter)&&(!q||`${p.name} ${p.size} ${p.supplier}`.toLowerCase().includes(q))&&(!f||p.status===f));
  const page=mobileListSlice(list,'products');
  $('productRows').innerHTML=page.items.map(p=>`<tr><td class="product-name">${esc(p.name)}</td><td class="size">${esc(p.size)}</td><td>${esc(p.supplier)}</td><td class="num">${p.balance===null?'未棚卸':p.balance}</td><td class="num">${p.reorderPoint}</td><td>${esc(p.lastStocktakeDate||'—')}</td><td>${p.daysToReorder==null?'—':p.daysToReorder+'日'}</td><td>${p.daysToStockout==null?'—':p.daysToStockout+'日'}</td><td>${p.derivedBaseDate&&p.derivedLatestDate?esc(p.derivedBaseDate)+' ～ '+esc(p.derivedLatestDate):'計算不可'}</td><td><span class="pill ${p.status==='要補充'?'red':p.status==='未棚卸'?'gray':'green'}">${p.status}</span></td></tr>`).join('');
  let more=$('productMobileMore');if(!more){more=document.createElement('div');more.id='productMobileMore';$('productRows').closest('.tablewrap').after(more)}more.innerHTML=mobileMoreButton('products',list.length);
