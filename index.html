@@ -395,6 +395,7 @@ footer{text-align:center;color:#8090a4;font-size:11px;padding:20px}
   <div class="field"><label>商品名・サイズ検索</label><input id="productSearch" placeholder="商品名・サイズ・仕入先" oninput="resetMobileList('products');renderProducts()"></div>
   <div class="field"><label>メーカー</label><select id="productMakerFilter" onchange="resetMobileList('products');renderProducts()"><option value="">全メーカー</option></select></div>
   <div class="field"><label>商品</label><select id="productNameFilter" onchange="resetMobileList('products');renderProducts()"><option value="">すべての商品</option></select></div>
+  <div class="field"><label>バリエーション（サイズ・色）</label><select id="productVariantFilter" onchange="resetMobileList('products');renderProducts()"><option value="">すべて</option></select></div>
   <div class="field"><label>状態</label><select id="productFilter" onchange="resetMobileList('products');renderProducts()"><option value="">すべて</option><option>要補充</option><option>在庫あり</option><option>未棚卸</option></select></div>
   <button class="btn secondary" onclick="loadAll()">更新</button>
  </div>
@@ -919,7 +920,7 @@ function mobileMoreButton(key,total){
 function showMoreMobile(key){mobileListOffsets[key]=(mobileListOffsets[key]||currentListPageSize())+currentListPageSize();if(key==='products')renderProducts();else if(key==='moves')renderMoveCards();else if(key==='stock')renderStockRows();}
 function resetMobileList(key){mobileListOffsets[key]=currentListPageSize();}
 function renderProducts(){
- const q=($('productSearch').value||'').toLowerCase(),f=$('productFilter').value,maker=$('productMakerFilter')?.value||'',selectedName=$('productNameFilter')?.value||'';
+ const q=($('productSearch').value||'').toLowerCase(),f=$('productFilter').value,maker=$('productMakerFilter')?.value||'',selectedName=$('productNameFilter')?.value||'',selectedVariant=$('productVariantFilter')?.value||'';
  if($('productMakerFilter')){
   const makers=[...new Set(products.map(p=>p.supplier).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));
   $('productMakerFilter').innerHTML='<option value="">全メーカー</option>'+makers.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
@@ -931,12 +932,20 @@ function renderProducts(){
   $('productNameFilter').value=names.some(([key])=>key===normProductName(selectedName))?normProductName(selectedName):'';
  }
  const nameFilter=normProductName($('productNameFilter')?.value||'');
- const list=products.filter(p=>(!maker||p.supplier===maker)&&(!nameFilter||normProductName(p.name)===nameFilter)&&(!q||`${p.name} ${p.size} ${p.supplier}`.toLowerCase().includes(q))&&(!f||p.status===f));
+ if($('productVariantFilter')){
+  const variants=[...new Set(products
+   .filter(p=>(!maker||p.supplier===maker)&&(!nameFilter||normProductName(p.name)===nameFilter))
+   .map(p=>(p.size||'').trim()).filter(Boolean))]
+   .sort((a,b)=>a.localeCompare(b,'ja',{numeric:true}));
+  $('productVariantFilter').innerHTML='<option value="">すべて</option>'+variants.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+  $('productVariantFilter').value=variants.includes(selectedVariant)?selectedVariant:'';
+ }
+ const variantFilter=$('productVariantFilter')?.value||'';
+ const list=products.filter(p=>(!maker||p.supplier===maker)&&(!nameFilter||normProductName(p.name)===nameFilter)&&(!variantFilter||(p.size||'').trim()===variantFilter)&&(!q||`${p.name} ${p.size} ${p.supplier}`.toLowerCase().includes(q))&&(!f||p.status===f));
  const page=mobileListSlice(list,'products');
  $('productRows').innerHTML=page.items.map(p=>`<tr><td class="product-name">${esc(p.name)}</td><td class="size">${esc(p.size)}</td><td>${esc(p.supplier)}</td><td class="num">${p.balance===null?'未棚卸':p.balance}</td><td class="num">${p.reorderPoint}</td><td>${esc(p.lastStocktakeDate||'—')}</td><td>${p.daysToReorder==null?'—':p.daysToReorder+'日'}</td><td>${p.daysToStockout==null?'—':p.daysToStockout+'日'}</td><td>${p.derivedBaseDate&&p.derivedLatestDate?esc(p.derivedBaseDate)+' ～ '+esc(p.derivedLatestDate):'計算不可'}</td><td><span class="pill ${p.status==='要補充'?'red':p.status==='未棚卸'?'gray':'green'}">${p.status}</span></td></tr>`).join('');
  let more=$('productMobileMore');if(!more){more=document.createElement('div');more.id='productMobileMore';$('productRows').closest('.tablewrap').after(more)}more.innerHTML=mobileMoreButton('products',list.length);
 }
-
 function initInboundHistoryFilters(){
  const maker=$('inboundHistoryMaker');if(!maker)return;
  const old=maker.value;const makers=[...new Set(inboundHistory.map(x=>x.supplier).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));
