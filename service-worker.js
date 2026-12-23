@@ -1,4 +1,4 @@
-const CACHE_NAME='suitoutyou-shell-v19-product-filter-fix';
+const CACHE_NAME='suitoutyou-shell-v20-order-preview-live-update';
 const OWN_CACHE_PREFIX='suitoutyou-';
 const SHELL = ['./', './index.html', './api.js', './manifest.json', './icon.svg', './apple-touch-icon.png'];
 
